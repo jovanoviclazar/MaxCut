@@ -2,7 +2,7 @@
 import itertools
 import os
 
-OUT = "Instances/small"
+OUT = "Instances/Small"
 os.makedirs(OUT, exist_ok=True)
 expected = []
 

@@ -1,15 +1,16 @@
 #!/bin/bash
 
 INSTANCE_DIR="Instances"
+INSTANCE_PREFIX="/Small"
 OUTPUT_DIR="build/results"
 EXECUTABLE="./build/MaxCut"
 
 mkdir -p "$OUTPUT_DIR"
 
 TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-JSON_FILE="$OUTPUT_DIR/benchmark_results.json"
+JSON_FILE="$OUTPUT_DIR/small_benchmark_results.json"
 
-SOLVERS=("random" "greedy" "gw")
+SOLVERS=("brute" "random" "greedy" "gw")
 SEEDS=(123 159 235 461 702 863 911 1534 2562 3514 4150 5316 6941 8532 9521)
 
 echo "{" > "$JSON_FILE"
@@ -19,10 +20,10 @@ echo "  \"results\": [" >> "$JSON_FILE"
 first_entry=true
 
 for solver in "${SOLVERS[@]}"; do
-    for instance in "$INSTANCE_DIR"/*.txt; do
+    for instance in "$INSTANCE_DIR$INSTANCE_PREFIX"/*.txt; do
         if [ -f "$instance" ]; then
             filename=$(basename "$instance")
-            echo "Running $solver on $filename across ${#SEEDS[@]} seeds..."
+            echo "Running $solver on $INSTANCE_PREFIX/$filename across ${#SEEDS[@]} seeds..."
 
             costs=()
             times=()
@@ -36,7 +37,7 @@ for solver in "${SOLVERS[@]}"; do
 
                 start_time=$(date +%s.%N)
 
-                "$EXECUTABLE" -a "$solver" -i "$filename" -s "$seed" > "$output_tmp" 2>/dev/null
+                "$EXECUTABLE" -a "$solver" -i "$INSTANCE_PREFIX/$filename" -s "$seed" > "$output_tmp" 2>/dev/null
                 exit_code=$?
 
                 end_time=$(date +%s.%N)
