@@ -1,11 +1,37 @@
 \documentclass[11pt,a4paper]{article}
-
+\usepackage[bottom]{footmisc}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage[margin=2.5cm]{geometry}
-\usepackage{amsmath, amssymb}
+\usepackage{amsmath, amssymb, amsthm}
 \usepackage{graphicx}
-\usepackage[hidelinks]{hyperref}
+\usepackage[colorlinks=true, allcolors=blue]{hyperref}
+\usepackage{tikz}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{aliascnt}
+
+\renewcommand{\figureautorefname}{Figure}
+\newcommand{\definitionautorefname}{Definition}
+
+\renewcommand{\sectionautorefname}{Section}
+\renewcommand{\subsectionautorefname}{Section}
+\renewcommand{\subsubsectionautorefname}{Section}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+
+\newaliascnt{lemma}{theorem}
+\newtheorem{lemma}[lemma]{Lemma}
+\aliascntresetthe{lemma}
+\providecommand*{\lemmaautorefname}{Lemma}
+
+\newaliascnt{example}{theorem}
+\newtheorem{example}[example]{Example}
+\aliascntresetthe{example}
+\providecommand*{\exampleautorefname}{Example}
 
 \title{Max Cut}
 \author{Lazar Jovanović}
@@ -15,8 +41,821 @@
 
 \maketitle
 
+\begin{abstract}
+	We compare four algorithms for the maximum cut problem: a brute-force algorithm, the uniform random cut, a greedy
+	algorithm and the algorithm of Goemans and Williamson. For each we describe the theory, implement it in C++ and
+	measure running time and cut quality.
+\end{abstract}
+
+\section{Introduction}\label{sec:introduction}
+
+The maximum cut problem (Max-Cut) is a classical problem in combinatorial optimization. Given a weighted graph, the goal
+is to split its vertices into two sets so that the total weight of the edges between the sets is as large as possible.
+
+A simple way to picture the maximum cut problem is to imagine splitting the guests of a dinner between two tables. Some
+pairs of guests dislike each other and the more strongly they do, the more important it is to seat them at different
+tables. If every such pair is given a weight that measures how strongly the two dislike each other, a good strategy
+would be to maximize the total weight of the pairs that end up at different tables.
+
+We compare four algorithms. The first is a brute-force algorithm, which examines every partition of the vertices. The
+second is the uniform random cut, which assigns every vertex independently to a side with probability $1/2$. The third
+is the greedy algorithm, which processes the vertices one by one and places each on the side that adds the most weight
+to the cut. The fourth is the algorithm of Goemans and Williamson~\cite{goemanswilliamson1995}, which relaxes the
+problem to a semidefinite program and rounds its solution with a random hyperplane.
+
+For each algorithm we describe the underlying theory, implement it in C++ and measure its running time and the quality
+of the cuts it finds. The experiments use small classic graphs, whose optimum can be verified by brute force and 30
+benchmark instances, ten each with 60, 80 and 100 vertices. Because two of the four algorithms are randomized, we also
+repeat them with different random seeds and report the sample mean and sample variance of the cut weight.
+
+The rest of the report is organized as follows.\ \autoref{sec:problem} states the
+problem formally and fixes the notation.\ \autoref{sec:algorithms} describes the four
+algorithms and the theory behind them.\ \autoref{sec:implementation} presents the
+implementation and
+\autoref{sec:setup} describes the instances, metrics and measurement procedure.
+\autoref{sec:results} reports and discusses the results and
+\autoref{sec:conclusion} concludes.
+
+\section{The Maximum Cut Problem}\label{sec:problem}
+
+Let $G = (V, E)$ be an undirected graph with $n = |V|$ vertices and $m = |E|$ edges, where every edge $\{i, j\} \in E$
+has a weight $w_{ij} \ge 0$. We write
+\[
+	W = \sum_{\{i,j\} \in E} w_{ij}
+\]
+for the total weight of all edges.
+
+\begin{definition}\label{def:maxcut}
+	A \emph{cut} is a partition of the vertex set into a set $S \subseteq V$ and its complement $V \setminus S$. The
+	\emph{weight} of the cut is
+	\[
+		w(S, V \setminus S) = \sum_{\substack{\{i,j\} \in E \\ i \in S,\; j \notin S}} w_{ij}.
+	\]
+	The \emph{maximum cut problem} asks for a set $S$ that maximizes $w(S, V \setminus S)$. We denote the largest
+	possible weight by $\mathrm{OPT}$.
+\end{definition}
+
+\subsection{The Search Space}
+
+A cut is determined by the choice of $S$ and each of the $n$ vertices either belongs to $S$ or does not, which gives
+$2^n$ choices. The sets $S$ and $V \setminus S$ describe the same cut, so the number of distinct cuts is $2^{n-1}$.
+
+\subsection{Complexity}
+
+The \emph{decision version} of the problem asks, for a given graph, weights and a number $k$, whether there is a cut of
+weight at least $k$. Richard Karp~\cite{karp1972} showed that this problem is NP-complete. It can be shown that the
+\emph{optimization version}, which asks for a cut of maximum weight, is NP-hard.
+
+\subsection{An Example}
+
+\autoref{fig:example} shows a graph with five vertices and seven edges. The total weight
+of the edges is $W = 14.5$. The cut $S = \{1, 3, 5\}$, $V \setminus S = \{2, 4\}$ has weight
+\[
+	2.5 + 1.0 + 4.0 + 0.5 + 3.0 + 2.0 = 13.
+\]
+It can be shown that this cut is optimal.
+
+\begin{figure}[ht]
+	\centering
+	\begin{tikzpicture}[
+			vertex/.style={circle, draw, minimum size=7mm, inner sep=0pt, font=\small}, edge/.style={thick},
+			wt/.style={midway, fill=white, inner sep=1pt, font=\scriptsize}
+		]
+		\node[vertex] (1) at (-1.5, 2.4) {1};
+		\node[vertex] (2) at (4.5, 2.4) {2};
+		\node[vertex] (3) at (1.5, 1.3) {3};
+		\node[vertex] (4) at (0, 0) {4};
+		\node[vertex] (5) at (3, 0) {5};
+
+		\draw[edge] (1) -- node[wt] {2.5} (2);
+		\draw[edge] (1) -- node[wt] {1.0} (4);
+		\draw[edge] (2) -- node[wt] {4.0} (3);
+		\draw[edge] (2) -- node[wt] {0.5} (5);
+		\draw[edge] (3) -- node[wt] {3.0} (4);
+		\draw[edge] (3) -- node[wt] {1.5} (5);
+		\draw[edge] (4) -- node[wt] {2.0} (5);
+	\end{tikzpicture}
+	\caption{An example graph.}\label{fig:example}
+\end{figure}
+
+\section{Algorithms}\label{sec:algorithms}
+
+\subsection{Brute Force}\label{subsec:bruteforce}
+
+The brute-force algorithm examines every cut and returns the heaviest one. Since $S$ and $V \setminus S$ describe the
+same cut, we may fix one vertex, say vertex $1$, to belong to $S$. Each of the remaining $n - 1$ vertices is then placed
+in $S$ or in $V \setminus S$, which gives the $2^{n-1}$ distinct cuts. For each of them the algorithm computes the
+weight by summing over the edges whose endpoints lie on different sides and it keeps the largest weight found, together
+with the corresponding set $S$.
+
+\subsubsection{Correctness}
+
+The algorithm considers every cut, so the cut it returns has the largest weight among all of them. So it will return a
+maximum cut.
+
+\subsection{Uniform Random Cut}\label{subsec:randomcut}
+
+The uniform random cut algorithm is a simple randomized heuristic that places each vertex $i \in V$ into the set $S$
+independently with probability $1/2$.
+
+\subsubsection{Theoretical Analysis}
+
+For any edge $\{i, j\} \in E$, let $K_{ij}$ denote the event that the edge $\{i, j\}$ is cut. The crossing probability
+is given by
+\begin{align*}
+	\mathbb{P}(K_{ij}) & = \mathbb{P}(i \in S, j \notin S) + \mathbb{P}(i \notin S, j \in S)            \\
+	                   & = \mathbb{P}(i \in S)\cdot\mathbb{P}(j \notin S) + \mathbb{P}(i \notin S)\cdot
+	\mathbb{P}(j\in S)                                                                                  \\
+	                   & = \frac{1}{2} \cdot \frac{1}{2} + \frac{1}{2} \cdot \frac{1}{2} = \frac{1}{2}.
+\end{align*}
+The expected weight of the random cut is
+\[
+	\mathbb{E}[w(S, V \setminus S)] = \sum_{\{i,j\} \in E} w_{ij} \cdot \mathbb{P}(K_{ij}) = \frac{1}{2} \sum_{\{i,j\}
+		\in E} w_{ij} = \frac{W}{2}.
+\]
+Since $\mathrm{OPT} \le W$, this guarantees an expected approximation factor of at least $0.5$.
+
+\subsection{Greedy}\label{subsec:greedy}
+
+The greedy algorithm builds a cut incrementally. It processes the vertices in a sequential order $p_1, p_2, \dots, p_n$,
+maintaining a partition $(A_{k-1}, B_{k-1})$, where the first vertex $p_1$ is placed in $A_1$.
+
+When considering vertex $p_k$ ($k > 1$), the algorithm evaluates the sum of edge weights connecting $p_k$ to the already
+partitioned vertices in $A_{k-1}$ and $B_{k-1}$:
+\[
+	w(p_k, A_{k-1}) = \sum_{q \in A_{k-1}} w_{p_k q}, \quad w(p_k, B_{k-1}) = \sum_{q \in B_{k-1}} w_{p_k q}.
+\]
+Vertex $p_k$ is placed in $A_k$ if $w(p_k, B_{k-1}) > w(p_k, A_{k-1})$ and in $B_k$ otherwise.
+
+\subsubsection{Theoretical Analysis}
+
+We prove that this sequential greedy heuristic guarantees a cut of weight at least half of the total edge weight $W$.
+
+\begin{theorem}
+	The greedy algorithm finds a cut $(A, B)$ of weight at least $\frac{W}{2}$.
+\end{theorem}
+
+\begin{proof}
+	At each step $k$ ($k = 2, \dots, n$), the algorithm chooses the placement for vertex $p_k$ that maximizes the cut
+	contribution with respect to the previously processed vertices. Thus, the weight added to the cut at step $k$ is:
+	\[
+		c_k = \max\left(w(p_k, A_{k-1}), \, w(p_k, B_{k-1})\right).
+	\]
+	Since the maximum of two numbers is at least their arithmetic mean, we have:
+	\[
+		c_k \ge \frac{1}{2} \left( w(p_k, A_{k-1}) + w(p_k, B_{k-1}) \right).
+	\]
+	The sum $w(p_k, A_{k-1}) + w(p_k, B_{k-1})$ represents the total weight of all edges incident to $p_k$ whose other
+	endpoint belongs to $\{p_1, \dots, p_{k-1}\}$.
+
+	Summing this inequality over $k = 2, \dots, n$, the total weight of the final cut $w(A, B)$ satisfies:
+	\[
+		w(A, B) = \sum_{k=2}^{n} c_k \ge \frac{1}{2} \sum_{k=2}^{n} \left( w(p_k, A_{k-1}) + w(p_k, B_{k-1}) \right).
+	\]
+	Every edge $\{i, j\} \in E$ is evaluated exactly once. Therefore, we get:
+	\[
+		\sum_{k=2}^{n} \left( w(p_k, A_{k-1}) + w(p_k, B_{k-1}) \right) = \sum_{\{i,j\} \in E} w_{ij} = W.
+	\]
+	Substituting this identity into our inequality gives:
+	\[
+		w(A, B) \ge \frac{W}{2}\ge \frac{\mathrm{OPT}}{2}.
+	\]
+	This completes the proof.
+\end{proof}
+
+\subsection{Goemans--Williamson}\label{subsec:gw}
+
+The algorithm of Goemans and Williamson~\cite{goemanswilliamson1995} is a randomized approximation algorithm. It relaxes
+the Max-Cut problem, solves the relaxation with semidefinite programming, which can be done in polynomial time and
+rounds the solution geometrically, which gives a guaranteed approximation ratio. Throughout this section we set $w_{ij}
+	= 0$ for pairs $\{i,j\} \notin E$.
+
+\subsubsection{Mathematical Formulation}
+
+Assign each vertex $i \in V$ a variable $y_i \in \{-1, +1\}$, where $y_i = 1$ if $i \in S$ and $y_i = -1$ otherwise. The
+expression $\frac{1 - y_i y_j}{2}$ equals $1$ if the edge $\{i,j\}$ crosses the cut and $0$ otherwise, so the maximum
+cut problem is the problem
+\[
+	\mathrm{OPT} = \max_{y \in {\{-1, +1\}}^{n}} \frac{1}{2}\sum_{\{i,j\} \in E} w_{ij} (1 - y_i y_j).
+\]
+The constraint $y_i \in \{-1,+1\}$ is what makes this problem NP-hard. The algorithm of Goemans and Williamson replaces
+each scalar $y_i$ by a unit vector $v_i \in \mathbb{R}^n$ and the product $y_i y_j$ by the inner product $\langle v_i,
+	v_j \rangle$:
+\[
+	\mathrm{OPT}^* = \max_{\substack{v_1, \dots, v_n \in \mathbb{R}^n \\ \|v_i\| = 1}} \frac{1}{2} \sum_{\{i,j\} \in E}
+	w_{ij} (1 - \langle v_i, v_j \rangle).
+\]
+Every solution to the original problem also works in the relaxed problem. Therefore the relaxation never underestimates
+the optimum ($\mathrm{OPT} \le \mathrm{OPT}^*$).
+
+\subsubsection{Semidefinite Optimization}
+
+For matrices $M,N \in \mathbb{R}^{n \times n}$, we write:
+\[
+	\langle M, N \rangle = \sum_{i,j} M_{ij} N_{ij}.
+\]
+
+A semidefinite program is an optimization problem whose unknown is a positive semidefinite matrix $X \in \mathbb{R}^{n
+		\times n}$, written $X \succeq 0$. It is specified by matrices $Q, F_1, \dots, F_p \in \mathbb{R}^{n \times n}$
+and real numbers $b_1, \dots, b_p$. The problem asks us to maximize (or minimize) $\langle Q, X \rangle$ over all
+positive semidefinite matrices $X$ that also satisfy the equations $\langle F_k, X \rangle = b_k$ for $k = 1, \dots, p$.
+The set of admissible matrices is convex, which is why semidefinite programs can be solved in polynomial time to any
+desired accuracy.
+
+Let $v_1, \dots, v_n \in \mathbb{R}^n$ be unit vectors and let $U \in \mathbb{R}^{n \times n}$ be the matrix whose
+columns are $v_1, \dots, v_n$. Then $X = U^\top U$ is the matrix of inner products, $X_{ij} = \langle v_i, v_j \rangle$.
+Every matrix of this form is positive semidefinite and conversely every positive semidefinite matrix $X$ can be written
+as $X = U^\top U$ for some $U$. The vectors have unit length, so $X_{ii} = \langle v_i, v_i \rangle = 1$.
+
+Let $L$ be the weighted Laplacian of the graph, with $L_{ii} = \sum_{j} w_{ij}$ and $L_{ij} = -w_{ij}$ for $i \ne j$. It
+can be shown that
+\[
+	\frac{1}{2} \sum_{\{i,j\} \in E} w_{ij} (1 - X_{ij}) = \frac{1}{4} \langle L, X \rangle.
+\]
+The vector relaxation is therefore equivalent to the semidefinite program
+\[
+	\mathrm{OPT}^* = \max_{X \succeq 0} \ \frac{1}{4} \langle L, X \rangle
+	\quad \text{subject to} \quad \langle e_i e_i^\top, X \rangle = 1 \ \ (i = 1, \dots, n),
+\]
+where $e_i \in \mathbb{R}^n$ is the $i$-th standard basis vector, so that $e_i e_i^\top$ is the matrix with a single $1$
+in position $(i,i)$ and zeros elsewhere.
+
+Once the solver returns an optimal $X$, we factor it as $X = U^\top U$, for instance by an eigendecomposition and the
+columns of $U$ give the unit vectors $v_1, \dots, v_n$ of the relaxation.
+
+\subsubsection{Random Hyperplane Rounding}
+
+To obtain a cut from the vectors $v_1, \dots, v_n$, choose a vector $r \in \mathbb{R}^n$ by sampling each of its
+components independently from the standard normal distribution. The direction of $r$ is uniformly distributed on the
+unit sphere. The hyperplane orthogonal to $r$ splits the vectors into two groups: vertex $i$ is placed in $S$ if
+$\langle v_i, r \rangle \ge 0$ and in the complement otherwise.
+
+\subsubsection{Approximation Guarantee}
+
+The proof has three steps. First, we compute the probability that a single edge is cut by the random hyperplane. It
+depends only on the angle between the two vectors of its endpoints (\autoref{lem:hyperplane}). Second, we
+compare this probability with the edge's term in the SDP objective and show that the ratio is never smaller than a
+constant $\alpha > 0.878$ (\autoref{lem:ratio}). Third, we sum over all edges, which gives an expected cut
+weight of at least $\alpha \cdot \mathrm{OPT}^*$ and therefore at least $\alpha \cdot \mathrm{OPT}$, since
+$\mathrm{OPT}^* \ge \mathrm{OPT}$.
+
+\begin{lemma}\label{lem:hyperplane}
+	Let $u, v$ be unit vectors with angle $\theta = \arccos \langle u, v \rangle$ and let $r$ be a standard Gaussian
+	vector. Then
+	\[
+		\mathbb{P}\big(\operatorname{sign}\langle u, r \rangle \ne \operatorname{sign}\langle v, r \rangle\big) =
+		\frac{\theta}{\pi}.
+	\]
+\end{lemma}
+
+\begin{proof}
+	If $\theta \in \{0, \pi\}$ then $v = \pm u$ and the signs differ with probability $0$ or $1$ respectively, which
+	agrees with $\theta/\pi$. Assume from now on that $0 < \theta < \pi$, so that $u$ and $v$ span a plane $P$.
+
+	Let $r'$ be the orthogonal projection of $r$ onto $P$. Since $\langle u, r\rangle = \langle u, r'\rangle$ and
+	$\langle v, r\rangle = \langle v, r'\rangle$, only $r'$ matters for the two signs. The vector $r'$ is a standard
+	two-dimensional Gaussian vector, so almost surely $r' \ne 0$ and its direction is uniformly distributed on the
+	circle. Moreover, $\langle u, r'\rangle = 0$ means that $r'$ is perpendicular to $u$, which is a single line in $P$
+	and has probability zero. The same holds for $v$, so almost surely both signs are well defined.
+
+	The set of directions with $\langle u, r'\rangle = 0$ is the line perpendicular to $u$ and the set with $\langle v,
+		r'\rangle = 0$ is the line perpendicular to $v$. These lines meet at angle $\theta$, the same as $u$ and $v$ (see
+	\autoref{fig:hyperplane}).
+	They divide the circle of directions into four arcs. In the two opposite arcs of angle $\theta$, one of $\langle u,
+		r'\rangle$ and $\langle v, r'\rangle$ is positive and the other is negative, so the signs differ. In the other
+	two arcs they have the same sign. The signs therefore differ with probability $2\theta / 2\pi = \theta/\pi$.
+
+	\begin{figure}[ht]
+		\centering
+		\begin{tikzpicture}[scale=2.5]
+			\draw (0,0) circle (1);
+
+			\fill[red!25] (0,0) -- (-90:1) arc (-90:-40:1) -- cycle;
+			\fill[red!25] (0,0) -- (90:1) arc (90:140:1) -- cycle;
+
+			\draw[dashed] (90:1.2) -- (-90:1.2);
+			\draw[dashed] (140:1.2) -- (-40:1.2);
+
+			\draw[->, thick, blue] (0,0) -- (0:1) node[right] {$u$};
+			\draw[->, thick, blue] (0,0) -- (50:1) node[above right] {$v$};
+			\draw (0.3,0) arc (0:50:0.3);
+			\node at (25:0.43) {$\theta$};
+
+			\draw (0.1,0) -- (0.1,-0.1) -- (0,-0.1);
+			\begin{scope}[rotate=50]
+				\draw (0.1,0) -- (0.1,0.1) -- (0,0.1);
+			\end{scope}
+
+			\draw[->, thick, red!70!black] (0,0) -- (-65:0.8) node[below right] {$r'$};
+
+			\node at (-65:1.2) {$\theta$};
+			\node at (115:1.2) {$\theta$};
+		\end{tikzpicture}
+
+		\caption{The plane spanned by $u$ and $v$. The vector $r'$ is the projection of the Gaussian vector $r$ onto
+			this plane and its direction is uniformly distributed on the circle. The dashed lines are where $\langle u,
+				r'\rangle = 0$ and $\langle v, r'\rangle = 0$. The signs differ exactly when the direction of $r'$ falls
+			in one of the two shaded arcs, of total angle $2\theta$ out of $2\pi$. In the drawing it does, so this $r$
+			separates $u$ and $v$.}\label{fig:hyperplane}
+	\end{figure}
+\end{proof}
+
+\pagebreak
+
+\begin{lemma}\label{lem:ratio}
+	Let
+	\[
+		\alpha = \min_{0 < \theta \le \pi} \frac{2}{\pi} \cdot \frac{\theta}{1 - \cos\theta}.
+	\]
+	Then $\alpha > 0.878$ and for every $x \in [-1, 1]$,
+	\[
+		\frac{\arccos(x)}{\pi} \ge \alpha \cdot \frac{1 - x}{2}.
+	\]
+\end{lemma}
+
+\begin{proof}
+	For $x = 1$ both sides are zero. For $x \in [-1, 1)$ put $\theta = \arccos x \in (0, \pi]$. Then the inequality
+	reads
+	\[
+		\frac{2}{\pi} \cdot \frac{\theta}{1 - \cos\theta} \ge \alpha,
+	\]
+	which holds by the definition of $\alpha$. The minimum exists because the function is continuous on $(0, \pi]$ and
+	tends to infinity as $\theta \to 0$. Applying a numerical method gives $\alpha \approx 0.878567$.
+\end{proof}
+
+\begin{theorem}\label{thm:gw}
+	Let $S$ be the cut produced by the random hyperplane rounding of an optimal solution $v_1, \dots, v_n$ of the
+	relaxation. Then
+	\[
+		\mathbb{E}[w(S, V \setminus S)] \ge \alpha \cdot \mathrm{OPT} > 0.878 \cdot \mathrm{OPT}.
+	\]
+\end{theorem}
+
+\begin{proof}
+	By \autoref{lem:hyperplane}, the edge $\{i,j\}$ is cut with probability $\arccos\langle v_i, v_j \rangle
+		/ \pi$. By \autoref{lem:ratio}, this is at least $\alpha \cdot \frac{1}{2}(1 - \langle v_i, v_j
+		\rangle)$. Multiplying by $w_{ij} \ge 0$ and summing over all edges give:
+	\[
+		\mathbb{E}[w(S, V \setminus S)]
+		= \sum_{\{i,j\} \in E} w_{ij} \frac{\arccos \langle v_i, v_j \rangle}{\pi}
+		\ge \alpha \sum_{\{i,j\} \in E} \frac{1}{2} w_{ij} (1 - \langle v_i, v_j \rangle)
+		= \alpha \cdot \mathrm{OPT}^*.
+	\]
+	The assumption $w_{ij} \ge 0$ is needed here, since multiplying by a negative weight would reverse the inequality.
+	Because $\mathrm{OPT}^* \ge \mathrm{OPT}$, we conclude
+	\[
+		\mathbb{E}[w(S, V \setminus S)] \ge \alpha \cdot \mathrm{OPT} > 0.878 \cdot \mathrm{OPT}. \qedhere
+	\]
+\end{proof}
+
+In practice the semidefinite program is solved only up to a small error $\varepsilon$, so the objective value of the
+vectors is at least $\mathrm{OPT}^* - \varepsilon$. The same computation gives $\mathbb{E}[w(S, V \setminus S)] \ge
+	\alpha(\mathrm{OPT} - \varepsilon)$.
+
+\section{Implementation}\label{sec:implementation}
+
+All algorithms are implemented in C++. Linear algebra is done with the Eigen library and the semidefinite program of
+the Goemans--Williamson algorithm is solved with the Clarabel solver through its C++ interface. The project is built
+with CMake and has unit tests for the argument parser, the graph parser and all of the solvers.
+
+\subsection{Program Structure}
+
+The source code is divided into five parts:
+\begin{itemize}
+	\item \texttt{Model} contains the data types. The class \texttt{Graph} stores the graph as a dense weight matrix, so
+	      that the weight of the edge $\{i,j\}$ is read in constant time and a missing edge has weight $0$. The class
+	      \texttt{CutResult} stores the two sides of a cut and its weight.
+	\item \texttt{IO} contains the parsing of command-line arguments, the reading of a graph from an instance file and
+	      the printing of results.
+	\item \texttt{Solver} contains the four algorithms. They all implement the interface \texttt{IMaxCutSolver}, which
+	      has a single method \texttt{Solve} that takes a graph and returns a \texttt{CutResult}.
+	\item \texttt{Core} reads the input, creates the requested solver, runs it and reports the
+	      result.
+	\item \texttt{Tests} contains the unit tests.
+\end{itemize}
+
+A solver is created by \texttt{SolverFactory} from its name (\texttt{brute}, \texttt{random}, \texttt{greedy} or
+\texttt{gw}) and a seed. The factory holds a table that maps each name to a function that constructs the solver. The
+deterministic solvers ignore the seed. The randomized ones use it to initialize their own Mersenne Twister generator
+(\texttt{std::mt19937}), so a run can be reproduced by fixing the seed. Adding a new algorithm requires only a new class
+and one new entry in the table.
+
+\subsection{Brute Force}
+
+The implementation follows \autoref{subsec:bruteforce}. A recursive function decides for
+each vertex $2, \dots, n$ whether it goes to $S$ or to $V \setminus S$, while vertex $1$ stays in $S$. When all vertices
+are placed, the weight of the cut is computed by summing the weights of all pairs $(i, j)$ with $i \in S$ and $j \notin
+	S$. The best cut found so far is replaced only if the new one is strictly heavier. Evaluating one cut costs
+$O(n^2)$, so the total running time is $O(2^{n-1} n^2)$\footnote{This can be improved to $O(2^{n-1} n)$ by updating the
+	cut weight incrementally, but we keep the simpler version.}.
+
+\subsection{Uniform Random Cut}
+
+The implementation draws for each vertex an independent number from $\{0,1\}$. Vertices that receive $0$ go to $S$ and
+the others to $V \setminus S$. The weight of the cut is then computed in the same way as in the brute-force solver. The
+running time is $O(n^2)$.
+
+\subsection{Greedy}
+
+The implementation follows \autoref{subsec:greedy} and processes the vertices in the order in
+which they are numbered in the input. The first vertex is placed in $S$. For every following vertex, the algorithm sums
+its edge weights to the vertices already placed in $S$ and to those already placed in $V \setminus S$ and puts the
+vertex on the side where this sum is smaller, so that the larger sum is added to the cut. If the two sums are equal, the
+vertex is placed in $V \setminus S$. The weight of the cut is accumulated during the run, so no separate evaluation is
+needed. Every vertex is compared with all vertices before it, so the running time is $O(n^2)$.
+
+\subsection{Goemans--Williamson}
+
+The implementation has three stages: solving the semidefinite program, recovering the vectors $v_1, \dots, v_n$ from its
+solution and rounding with a random hyperplane.
+
+\subsubsection{Solving the Semidefinite Program}
+
+Clarabel solves problems of a particular form, and to state it we first need two notions. A \emph{cone} is a set $K$
+such that $\lambda x \in K$ whenever $x \in K$ and $\lambda \ge 0$. The \emph{product} of cones $K_1, \dots, K_m$ is
+the set $K_1 \times \dots \times K_m = \{(x_1, \dots, x_m) : x_i \in K_i\}$.
+
+With these, Clarabel solves problems of the form
+\[
+	\min_{x} \ \tfrac{1}{2} x^\top H x + q^\top x \enskip \text{subject to} \enskip Ax + s = b, \quad s \in
+	\mathcal{K},
+\]
+where $\mathcal{K}$ is a product of cones.
+
+The program from \autoref{subsec:gw} can be written in this form. The variable $x
+	\in \mathbb{R}^{N}$ is the vector of entries of the matrix $X$. Since $X$ is symmetric, it is enough to store its
+lower triangle, so $N = n(n+1)/2$, and $x$ contains the entries $X_{ij}$ with $j \le i$, where, with rows, columns and
+positions numbered from $0$, the entry $X_{ij}$ is stored at position $i(i+1)/2 + j$.
+
+Clarabel finds the minimum, so we minimize $-\frac{1}{4}\langle L, X \rangle$. Since $L$ and $X$ are symmetric, every
+off-diagonal entry appears twice in $\langle L, X \rangle$ and so
+\[
+	-\tfrac{1}{4}\langle L, X \rangle = -\sum_{i} \tfrac{1}{4} L_{ii} X_{ii} - \sum_{j < i} \tfrac{1}{2} L_{ij} X_{ij}.
+\]
+The objective has no quadratic term, so $H$ is the zero matrix. The vector $q$ holds the coefficients: $-\frac{1}{4}
+	L_{ii}$ at the position of $X_{ii}$ in $x$ and $-\frac{1}{2} L_{ij}$ at the position of $X_{ij}$ in $x$.
+
+The cone is $\mathcal{K} = \mathcal{Z} \times \mathcal{S}$, where $\mathcal{Z}$ is the zero cone in $\mathbb{R}^{n}$ and
+$\mathcal{S}$ is the cone of positive semidefinite matrices of size $n \times n$ in Clarabel's vector form, a subset
+of $\mathbb{R}^{N}$. Accordingly, $A$ has $n + N$ rows in two groups, and $s$ is split in the same way.
+\begin{itemize}
+	\item The first $n$ rows express $X_{ii} = 1$. Row $i$ has a single entry $1$, in the column of $X_{ii}$, and
+	      $b_i = 1$. These entries of $s$ lie in the zero cone, so $s_i = 0$.
+	\item The remaining $N$ rows express $X \succeq 0$. Each row has a single nonzero entry, equal to $-1$ for a
+	      diagonal entry of $X$ and to $-\sqrt{2}$ for an off-diagonal one, and $b = 0$ there. Then $s = -Ax$ is the
+	      vector of entries of $X$ with the off-diagonal ones multiplied by $\sqrt{2}$, and requiring $s \in
+		      \mathcal{S}$ means $X \succeq 0$.
+\end{itemize}
+
+The scaling of the off-diagonal entries by $\sqrt{2}$ is the representation of symmetric matrices that the
+positive semidefinite cone of Clarabel expects.
+
+\begin{example}
+	Take $n = 2$, so $N = 3$ and $A$ has $n + N = 5$ rows. The vector $x$ is
+	\[
+		x = \begin{bmatrix} X_{00} \\ X_{10} \\ X_{11} \end{bmatrix}.
+	\]
+	For a graph with a single edge of weight $1$, we have
+	$L = \begin{bmatrix} 1 & -1 \\ -1 & 1 \end{bmatrix}$, and the objective vector is
+	\[
+		q = \begin{bmatrix} -\tfrac{1}{4} L_{00} \\[2pt] -\tfrac{1}{2} L_{10} \\[2pt] -\tfrac{1}{4} L_{11} \end{bmatrix}
+		= \begin{bmatrix} -\tfrac{1}{4} \\[2pt] \tfrac{1}{2} \\[2pt] -\tfrac{1}{4} \end{bmatrix}.
+	\]
+	The constraints $Ax + s = b$ read
+	\[
+		\left[\begin{array}{ccc}
+				1  & 0         & 0  \\
+				0  & 0         & 1  \\ \hline
+				-1 & 0         & 0  \\
+				0  & -\sqrt{2} & 0  \\
+				0  & 0         & -1
+			\end{array}\right]
+		\begin{bmatrix} X_{00} \\ X_{10} \\ X_{11} \end{bmatrix}
+		+
+		\left[\begin{array}{c}
+				s_0 \\ s_1 \\ \hline s_2 \\ s_3 \\ s_4
+			\end{array}\right]
+		=
+		\left[\begin{array}{c}
+				1 \\ 1 \\ \hline 0 \\ 0 \\ 0
+			\end{array}\right].
+	\]
+	The first two rows (above the line) require $(s_0, s_1) \in \mathcal{Z}$, where $\mathcal{Z} \subset \mathbb{R}^2$
+	is the zero cone, so $s_0 = s_1 = 0$. They therefore express the constraints $X_{00} = 1$ and $X_{11} = 1$.
+	The last three rows (below the line) require $(s_2, s_3, s_4) \in \mathcal{S}$, where
+	$\mathcal{S} \subset \mathbb{R}^3$ is the positive semidefinite cone. Here
+	$(s_2, s_3, s_4) = (X_{00},\ \sqrt{2}\,X_{10},\ X_{11})$, so this condition expresses $X \succeq 0$.
+\end{example}
+
+The matrix $A$ is assembled from a list of triplets (row, column, value) and stored as a sparse matrix, since it has
+only $n + N$ nonzero entries among $(n + N) N$ positions.
+
+The solver is run without output and with a limit of $100$ iterations. After solving, the
+implementation checks the status reported by Clarabel. If it is anything other than \texttt{Solved}, for example because
+the iteration limit was reached, an exception is thrown instead of continuing with an unreliable matrix.
+
+\subsubsection{Recovering the Vectors}
+The solver returns the entries of the lower triangle of $X$, from which the full symmetric matrix is rebuilt. We compute
+its eigendecomposition $X = Z D Z^\top$ using Eigen's built-in function \texttt{SelfAdjointEigenSolver}, where $Z$ is
+orthogonal and $D$ is diagonal with the eigenvalues. The matrix $X$ is positive semidefinite, so all eigenvalues are
+nonnegative and
+\[
+	X = \bigl(Z D^{1/2}\bigr) {\bigl(Z D^{1/2}\bigr)}^\top.
+\]
+The rows of $Z D^{1/2}$ are the vectors $v_1, \dots, v_n$, which gives the factorization $X = U^\top U$ from
+\autoref{subsec:gw} with $U = {(Z D^{1/2})}^\top$. Since the solver works with
+finite precision, some eigenvalues may come out slightly negative. These are replaced by $0$ before taking the square
+root. For the same reason the vectors may not have exactly unit length, so each row is normalized.
+
+\subsubsection{Random Hyperplane Rounding}
+
+The vector $r \in \mathbb{R}^n$ is generated by drawing each component independently from the standard normal
+distribution with \texttt{std::normal\_distribution}. Vertex $i$ is placed in $S$ if $\langle v_i, r \rangle \ge 0$ and
+in $V \setminus S$ otherwise. The weight of the resulting cut is computed by summing over all pairs of vertices on
+different sides.
+
+\subsubsection{Cost}
+
+Building the weight matrix and the Laplacian takes $O(n^2)$ time, the eigendecomposition $O(n^3)$ and the rounding
+$O(n^2)$. The dominant part is solving the semidefinite program. It has $n(n+1)/2$ variables and each iteration of
+the interior-point method costs about $O(n^6)$. The number of iterations is set to at most $100$, which is a
+constant, so the running time of the implementation is $O(n^6)$.
+
+\subsection{Summary}
+
+\autoref{tab:complexity} summarizes the time needed by each
+implementation for a graph with $n$ vertices.
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{ll}
+		\toprule
+		Algorithm           & Time             \\
+		\midrule
+		Brute force         & $O(2^{n-1} n^2)$ \\
+		Uniform random cut  & $O(n^2)$         \\
+		Greedy              & $O(n^2)$         \\
+		Goemans--Williamson & $O(n^6)$         \\
+		\bottomrule
+	\end{tabular}
+	\caption{Running time of the implementations.}\label{tab:complexity}
+\end{table}
+
+\section{Experimental Setup}\label{sec:setup}
+
+\subsection{Instances}
+
+We use two groups of instances. The first group consists of small classic graphs with $2$ to $15$ vertices: paths,
+cycles, complete graphs and complete bipartite graphs.
+
+The second group consists of $30$ \texttt{g05} instances from the Biq Mac Library~\cite{wiegele2007biqmac}. They are
+unweighted random graphs on $60$, $80$ and $100$ vertices.
+
+\subsection{Metrics}
+
+For every run we record the weight $c$ of the cut and the wall-clock time of the whole program. Every algorithm is run
+as a separate process through a shell script, once for each of $15$ seeds:
+$123$, $159$, $235$, $461$, $702$, $863$, $911$, $1534$, $2562$, $3514$, $4150$, $5316$, $6941$, $8532$, $9521$.
+
+The quality of a cut is measured by its ratio $c / \mathrm{OPT}$, where $\mathrm{OPT}$ is computed by brute force for
+the small graphs and taken from the Biq Mac Library for the g05 instances. For the small graphs
+we report the results of every instance individually, as cut weights.\footnote{The results for every small graph are
+	available in the file \texttt{Report/BenchmarkResultsSmall.json} of the accompanying repository.} For the g05
+instances we report only the mean ratio and the smallest ratio, aggregated over all seeds and over each group of ten
+instances of the same size\footnote{The results for every g05 graph are available in the file
+	\texttt{Report/BenchmarkResultsG05.json} of the accompanying repository.}.
+
+For the randomized algorithms we compute, for every instance, the sample mean
+\[
+	\bar{c} = \frac{1}{k}\sum_{s=1}^{k} c_s
+\]
+and the corrected sample variance
+\[
+	\tilde{S}^2 = \frac{1}{k-1}\sum_{s=1}^{k} {(c_s - \bar{c})}^2,
+\]
+where $c_s$ is the cut weight obtained with seed $s$. The variances in the tables are averaged over the ten instances of
+each size and running times are averaged over seeds and instances in the same way. The greedy algorithm is
+deterministic, so its results do not depend on the seed and its variance is zero.
+
+\subsection{Hardware and Software Environment}
+
+All experiments were run on a laptop with an AMD Ryzen 7 8845HS processor (8 cores, 16 threads) and 13~GiB of RAM, under
+Manjaro Linux with kernel 6.12. The code was compiled with GCC 16.2.1 in Release mode (\texttt{-O3 -DNDEBUG}) using the
+C++20 standard. We used Eigen 3.4.0 and the Clarabel solver 0.11.1 (through Clarabel.cpp, commit \texttt{0de6259}).
+
+\section{Results and Discussion}\label{sec:results}
+
+\subsection{Small Graphs}
+
+\subsubsection{Paths}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrrrr}
+		\toprule
+		Graph         & $n$ & OPT & Greedy & Random (mean) & GW (mean) \\
+		\midrule
+		Path $P_{2}$  & 2   & 1   & 1      & 0.60          & 1         \\
+		Path $P_{3}$  & 3   & 2   & 2      & 1             & 2         \\
+		Path $P_{4}$  & 4   & 3   & 3      & 1.47          & 3         \\
+		Path $P_{5}$  & 5   & 4   & 4      & 2.13          & 4         \\
+		Path $P_{6}$  & 6   & 5   & 5      & 2.80          & 5         \\
+		Path $P_{7}$  & 7   & 6   & 6      & 3.33          & 6         \\
+		Path $P_{8}$  & 8   & 7   & 7      & 3.87          & 7         \\
+		Path $P_{9}$  & 9   & 8   & 8      & 4.60          & 8         \\
+		Path $P_{10}$ & 10  & 9   & 9      & 5.13          & 9         \\
+		Path $P_{11}$ & 11  & 10  & 10     & 5.80          & 10        \\
+		Path $P_{12}$ & 12  & 11  & 11     & 6.07          & 11        \\
+		Path $P_{13}$ & 13  & 12  & 12     & 6.73          & 12        \\
+		Path $P_{14}$ & 14  & 13  & 13     & 7.40          & 13        \\
+		Path $P_{15}$ & 15  & 14  & 14     & 8.07          & 14        \\
+		\bottomrule
+	\end{tabular}
+	\caption{Cut weights on paths.}\label{tab:small_path}
+\end{table}
+
+Brute force returns $n-1$ on every path, which is the known optimum, since a path is bipartite and all of its edges can
+be cut. Greedy and Goemans--Williamson find it in every run, while the uniform random cut obtains about half of it.
+
+\subsubsection{Cycles}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrrrr}
+		\toprule
+		Graph          & $n$ & OPT & Greedy & Random (mean) & GW (mean) \\
+		\midrule
+		Cycle $C_{3}$  & 3   & 2   & 2      & 1.47          & 2         \\
+		Cycle $C_{4}$  & 4   & 4   & 4      & 2.13          & 4         \\
+		Cycle $C_{5}$  & 5   & 4   & 4      & 2.80          & 4         \\
+		Cycle $C_{6}$  & 6   & 6   & 6      & 3.07          & 6         \\
+		Cycle $C_{7}$  & 7   & 6   & 6      & 3.87          & 6         \\
+		Cycle $C_{8}$  & 8   & 8   & 8      & 4.27          & 8         \\
+		Cycle $C_{9}$  & 9   & 8   & 8      & 4.93          & 8         \\
+		Cycle $C_{10}$ & 10  & 10  & 10     & 5.60          & 10        \\
+		Cycle $C_{11}$ & 11  & 10  & 10     & 6.40          & 10        \\
+		Cycle $C_{12}$ & 12  & 12  & 12     & 6.53          & 12        \\
+		Cycle $C_{13}$ & 13  & 12  & 12     & 7.07          & 12        \\
+		Cycle $C_{14}$ & 14  & 14  & 14     & 8             & 14        \\
+		Cycle $C_{15}$ & 15  & 14  & 14     & 8.53          & 14        \\
+		\bottomrule
+	\end{tabular}
+	\caption{Cut weights on cycles.}\label{tab:small_cycle}
+\end{table}
+
+Brute force returns $n$ for even cycles, where all edges can be cut and $n-1$ for odd cycles, where one edge always
+stays uncut. Greedy and Goemans--Williamson find it in every run, while the uniform random cut obtains about half of it.
+
+\subsubsection{Complete Graphs}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrrrr}
+		\toprule
+		Graph             & $n$ & OPT & Greedy & Random (mean) & GW (mean) \\
+		\midrule
+		Complete $K_{2}$  & 2   & 1   & 1      & 0.60          & 1         \\
+		Complete $K_{3}$  & 3   & 2   & 2      & 1.47          & 2         \\
+		Complete $K_{4}$  & 4   & 4   & 4      & 3.07          & 3.60      \\
+		Complete $K_{5}$  & 5   & 6   & 6      & 5.33          & 5.73      \\
+		Complete $K_{6}$  & 6   & 9   & 9      & 7.47          & 8.40      \\
+		Complete $K_{7}$  & 7   & 12  & 12     & 10.80         & 11.60     \\
+		Complete $K_{8}$  & 8   & 16  & 16     & 14.53         & 15.33     \\
+		Complete $K_{9}$  & 9   & 20  & 20     & 18.53         & 19.73     \\
+		Complete $K_{10}$ & 10  & 25  & 25     & 22.93         & 23.73     \\
+		Complete $K_{11}$ & 11  & 30  & 30     & 28.67         & 29.33     \\
+		Complete $K_{12}$ & 12  & 36  & 36     & 34.40         & 35.07     \\
+		Complete $K_{13}$ & 13  & 42  & 42     & 40            & 41.07     \\
+		Complete $K_{14}$ & 14  & 49  & 49     & 46.67         & 47.67     \\
+		Complete $K_{15}$ & 15  & 56  & 56     & 53.87         & 55.07     \\
+		\bottomrule
+	\end{tabular}
+	\caption{Cut weights on complete graphs.}\label{tab:small_complete}
+\end{table}
+
+Brute force returns $\lfloor n^2/4 \rfloor$, the cut with two sides as equal as possible. Greedy is optimal on every
+complete graph. On $K_n$ with $n \ge 4$ the mean of Goemans--Williamson is below the optimum and the uniform random cut
+is further below. As $n$ grows, the quality of both randomized algorithms approaches 1, because most cuts of a complete
+graph are nearly balanced.
+
+\subsubsection{Complete Bipartite Graphs}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrrrr}
+		\toprule
+		Graph                & $n$ & OPT & Greedy & Random (mean) & GW (mean) \\
+		\midrule
+		Bipartite $K_{1,4}$  & 5   & 4   & 4      & 2.40          & 4         \\
+		Bipartite $K_{2,3}$  & 5   & 6   & 3      & 3.13          & 6         \\
+		Bipartite $K_{3,3}$  & 6   & 9   & 6      & 4.27          & 9         \\
+		Bipartite $K_{3,5}$  & 8   & 15  & 10     & 7.47          & 15        \\
+		Bipartite $K_{4,4}$  & 8   & 16  & 12     & 8.27          & 16        \\
+		Bipartite $K_{5,5}$  & 10  & 25  & 20     & 12.27         & 25        \\
+		Bipartite $K_{4,11}$ & 15  & 44  & 33     & 22            & 44        \\
+		Bipartite $K_{7,8}$  & 15  & 56  & 48     & 28.47         & 56        \\
+		\bottomrule
+	\end{tabular}
+	\caption{Cut weights on complete bipartite graphs.}\label{tab:small_bipartite}
+\end{table}
+
+Brute force returns $ab$, the weight of all edges, on every $K_{a,b}$. The uniform random cut cuts each edge with
+probability $1/2$, so its mean is about $ab/2$, which the table confirms. Goemans--Williamson finds $ab$ in every run.
+In a connected bipartite graph the relaxation reaches the value $ab$ only if $\langle v_i, v_j \rangle = -1$ on every
+edge, so all vectors are $\pm v$ for a single unit vector $v$ and almost every hyperplane separates the two parts.
+
+Greedy is optimal only on $K_{1,4}$ among the tested graphs. The reason is the vertex order. In our files the $a$
+vertices of the first part come first. The first vertex is placed in $S$ by initialization, and the other $a-1$ vertices
+are put in $V \setminus S$ by the tie rule. Every vertex of the second part is adjacent to all of them, with total
+weight $1$ on the side of $S$ and $a-1$ on the side of $V \setminus S$. Greedy places it opposite the larger group. The
+total is $\max(1, a-1)\cdot b$ instead of $ab$, which gives $3$ for $K_{2,3}$ and $33$ for $K_{4,11}$, as in the table.
+
+\subsection{Cut Quality on the g05 Instances}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrr}
+		\toprule
+		Algorithm           & $n = 60$ & $n = 80$ & $n = 100$ \\
+		\midrule
+		Uniform random      & 0.8408   & 0.8522   & 0.8686    \\
+		Greedy              & 0.9533   & 0.9581   & 0.9599    \\
+		Goemans--Williamson & 0.9750   & 0.9775   & 0.9782    \\
+		\bottomrule
+	\end{tabular}
+	\caption{Mean ratio of the cut weight to the optimum, averaged over the ten instances of each
+		size.}\label{tab:quality}
+\end{table}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrr}
+		\toprule
+		Algorithm           & $n = 60$ & $n = 80$ & $n = 100$ \\
+		\midrule
+		Uniform random      & 0.8030   & 0.7881   & 0.8230    \\
+		Greedy              & 0.9306   & 0.9479   & 0.9506    \\
+		Goemans--Williamson & 0.9312   & 0.9451   & 0.9574    \\
+		\bottomrule
+	\end{tabular}
+	\caption{Smallest ratio of the cut weight to the optimum over all instances and seeds of each
+		size.}\label{tab:minratio}
+\end{table}
+
+All three algorithms are far above their guarantees of $0.5$, $0.5$ and $0.878$. All three mean ratios grow slightly
+with $n$.
+
+\subsection{Variance}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrr}
+		\toprule
+		Algorithm           & $n = 60$ & $n = 80$ & $n = 100$ \\
+		\midrule
+		Uniform random      & 116.17   & 353.10   & 454.51    \\
+		Goemans--Williamson & 46.36    & 88.49    & 145.65    \\
+		\bottomrule
+	\end{tabular}
+	\caption{Mean sample variance of the cut weight over $15$ seeds, averaged over the ten instances of each
+		size.}\label{tab:variance}
+\end{table}
+
+The variance of the cut weight of Goemans--Williamson is $2.5$ to $4$ times lower than that of the uniform random cut at
+every size, so its results are also more stable. Both variances grow with $n$.
+
+\subsection{Running Time}
+
+\begin{table}[H]
+	\centering
+	\begin{tabular}{lrrr}
+		\toprule
+		Algorithm           & $n = 60$ & $n = 80$ & $n = 100$ \\
+		\midrule
+		Uniform random      & 0.0085   & 0.0089   & 0.0093    \\
+		Greedy              & 0.0085   & 0.0088   & 0.0094    \\
+		Goemans--Williamson & 10.3145  & 56.9442  & 215.1775  \\
+		\bottomrule
+	\end{tabular}
+	\caption{Mean running time in seconds, averaged over the ten instances of each size.}\label{tab:time}
+\end{table}
+
+The uniform random cut and the greedy algorithm take about $9$~ms at every size. This is mostly process start-up and
+reading the instance, so the differences between them and between sizes are not meaningful. Goemans--Williamson takes
+$10.3$, $56.9$ and $215.2$ seconds. A line fitted to $\log t$ against $\log n$, where $t$ is the running time, has a
+slope of about $5.95$, close to the $n^6$ predicted in \autoref{sec:implementation}.
+
+\section{Conclusion}\label{sec:conclusion}
+
+We compared four algorithms for the maximum cut problem. Brute force returned the exact optimum on every small graph,
+but it is feasible only for small $n$. On the g05 instances, Goemans--Williamson achieved the best cuts, with a mean
+ratio to the optimum of $0.975$ to $0.978$, followed by greedy ($0.95$ to $0.96$) and the uniform random cut ($0.84$ to
+$0.87$). It also showed lower variance than the uniform random cut. This quality comes at a cost in running time, since
+Goemans--Williamson required $215$ seconds for $100$ vertices. Its running time grew roughly as $n^6$. The other two
+algorithms needed under $10$~ms. Greedy is therefore a strong practical choice.
 
 \bibliographystyle{plain}
+
 \bibliography{References}
 
 \end{document}
