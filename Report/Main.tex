@@ -414,9 +414,10 @@ vectors is at least $\mathrm{OPT}^* - \varepsilon$. The same computation gives $
 
 \section{Implementation}\label{sec:implementation}
 
-All algorithms are implemented in C++. Linear algebra is done with the Eigen library and the semidefinite program of
-the Goemans--Williamson algorithm is solved with the Clarabel solver through its C++ interface. The project is built
-with CMake and has unit tests for the argument parser, the graph parser and all of the solvers.
+All algorithms are implemented in C++. Linear algebra is done with the Eigen library\cite{eigenweb} and the semidefinite
+program of the Goemans--Williamson algorithm is solved with the Clarabel solver\cite{Clarabel_2024} through its C++
+interface. The project is built with CMake and has unit tests for the argument parser, the graph parser and all of the
+solvers.
 
 \subsection{Program Structure}
 
